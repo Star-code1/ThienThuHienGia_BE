@@ -26,6 +26,8 @@ const divisionSchema = new mongoose.Schema({
   divisionName: { type: String, required: true },
   isCollapsed: { type: Boolean, default: false },
   note: { type: String, default: '' },
+  leaderName: { type: String, default: '' },
+  leaderUserId: { type: String, default: '' },
   teams: [teamSchema],
 }, { _id: false, strict: false });
 

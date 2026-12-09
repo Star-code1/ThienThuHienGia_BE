@@ -53,6 +53,8 @@ function applyOp(doc, op) {
     case 'div': {
       const d = divs.find((x) => x.id === op.div);
       if (!d || !op.v || typeof op.v !== 'object') return false;
+      if (op.v.leaderName !== undefined && (typeof op.v.leaderName !== 'string' || op.v.leaderName.length > 60)) return false;
+      if (op.v.leaderUserId !== undefined && (typeof op.v.leaderUserId !== 'string' || op.v.leaderUserId.length > 64)) return false;
       const teams = d.teams;
       Object.keys(d).forEach((k) => { if (k !== 'teams' && k !== 'isCollapsed' && k !== 'id') delete d[k]; });
       Object.assign(d, stripUi(op.v), { id: d.id, teams });
