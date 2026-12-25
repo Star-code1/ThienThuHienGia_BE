@@ -5,10 +5,7 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const authMiddleware = require('../middleware/auth');
 
-// Exact Role IDs from Discord Server for Leadership & Member Verification
-const ROLE_DUONG_GIA = '1438965974345842768'; // Đương Gia (Leader / Can Edit)
-const ROLE_DUONG_CHU = '1438966724082012290'; // Đường Chủ (Leader / Can Edit)
-const ROLE_BANG_CHUNG = '1438967271149146302'; // Bang Chúng (Required Member Role)
+const { canEditFromRoles, isMemberFromRoles, roleNamesFromIds } = require('../config/roles');
 
 // Exact Role IDs from Discord Server for Martial Classes (Võ Phái)
 const { getClassFromRoles } = require('../config/classes');
@@ -87,56 +84,49 @@ router.post('/discord', async (req, res) => {
     // 3. Fetch Guild Member Details via Bot Token API (Fallback to MongoDB User Collection)
     let guildMember = null;
     let memberRoleIds = [];
-    let isBangChungMember = false;
-    let canEditPermission = false;
+    let syncedNickname = ''; // biệt danh bot đã đồng bộ, dùng khi không hỏi được Discord
 
-    if (allowedGuildId && botToken) {
-      try {
-        const memberRes = await axios.get(`${discordApiBase}/guilds/${allowedGuildId}/members/${discordUser.id}`, {
-          headers: {
-            Authorization: `Bot ${botToken}`,
-            ...discordHeaders
-          }
-        });
-        guildMember = memberRes.data;
-        memberRoleIds = guildMember?.roles || [];
-      } catch (botErr) {
-        if (botErr.response?.status === 404) {
-          return res.status(403).json({
-            success: false,
-            message: 'Tài khoản Discord của bạn chưa gia nhập Server Discord Thiên Thư Môn!'
-          });
-        }
-        console.warn('Bot API Member query warning (falling back to MongoDB):', botErr.response?.data || botErr.message);
-
-        // Fallback: Tìm trong MongoDB User collection đã được Bot đồng bộ
-        try {
-          const dbUser = await User.findOne({ discordId: discordUser.id }).lean();
-          if (dbUser && dbUser.inGuild) {
-            memberRoleIds = dbUser.roles || [];
-            console.log(`[Auth] Fallback thành công từ MongoDB cho user: ${dbUser.displayName || dbUser.username} (${discordUser.id})`);
-          }
-        } catch (dbErr) {
-          console.error('[Auth] Lỗi khi truy vấn MongoDB fallback:', dbErr.message);
-        }
-      }
-
-      // Check required Role ID "Bang Chúng" (1438967271149146302) or Leader Role IDs
-      isBangChungMember =
-        memberRoleIds.includes(ROLE_BANG_CHUNG) ||
-        memberRoleIds.includes(ROLE_DUONG_GIA) ||
-        memberRoleIds.includes(ROLE_DUONG_CHU);
-
-      // Check Leader Role IDs: "Đương Gia" (1438965974345842768) or "Đường Chủ" (1438966724082012290)
-      canEditPermission =
-        memberRoleIds.includes(ROLE_DUONG_GIA) ||
-        memberRoleIds.includes(ROLE_DUONG_CHU);
-    } else {
-      isBangChungMember = true;
-      canEditPermission = true;
+    if (!allowedGuildId || !botToken) {
+      return res.status(500).json({
+        success: false,
+        message: 'Cấu hình Server thiếu ALLOWED_GUILD_ID hoặc DISCORD_BOT_TOKEN trong file .env'
+      });
     }
 
-    if (!isBangChungMember) {
+    try {
+      const memberRes = await axios.get(`${discordApiBase}/guilds/${allowedGuildId}/members/${discordUser.id}`, {
+        headers: {
+          Authorization: `Bot ${botToken}`,
+          ...discordHeaders
+        }
+      });
+      guildMember = memberRes.data;
+      memberRoleIds = guildMember?.roles || [];
+    } catch (botErr) {
+      if (botErr.response?.status === 404) {
+        return res.status(403).json({
+          success: false,
+          message: 'Tài khoản Discord của bạn chưa gia nhập Server Discord Thiên Thư Môn!'
+        });
+      }
+      console.warn('Bot API Member query warning (falling back to MongoDB):', botErr.response?.data || botErr.message);
+
+      // Fallback: Tìm trong MongoDB User collection đã được Bot đồng bộ
+      try {
+        const dbUser = await User.findOne({ discordId: discordUser.id }).lean();
+        if (dbUser && dbUser.inGuild) {
+          memberRoleIds = dbUser.roles || [];
+          syncedNickname = dbUser.nickname || dbUser.displayName || '';
+          console.log(`[Auth] Fallback thành công từ MongoDB cho user: ${dbUser.displayName || dbUser.username} (${discordUser.id})`);
+        }
+      } catch (dbErr) {
+        console.error('[Auth] Lỗi khi truy vấn MongoDB fallback:', dbErr.message);
+      }
+    }
+
+    const canEditPermission = canEditFromRoles(memberRoleIds);
+
+    if (!isMemberFromRoles(memberRoleIds)) {
       return res.status(403).json({
         success: false,
         message: 'Tài khoản của bạn chưa có Role ID Bang Chúng (1438967271149146302). Vui lòng liên hệ Ban Quản Trị để cấp Role trước khi đăng nhập!'
@@ -144,7 +134,7 @@ router.post('/discord', async (req, res) => {
     }
 
     // 4. Extract Server Nickname & Detect Class from Class Role IDs
-    const nickname = guildMember?.nick || discordUser.global_name || discordUser.username;
+    const nickname = guildMember?.nick || syncedNickname || discordUser.global_name || discordUser.username;
     const finalClass = getClassFromRoles(memberRoleIds, nickname);
 
     // Avatar URL
@@ -156,17 +146,9 @@ router.post('/discord', async (req, res) => {
       avatarUrl = `https://cdn.discordapp.com/embed/avatars/${defaultAvatarIndex}.png`;
     }
 
-    // Determine Primary Role (Đương Gia > Đường Chủ > Bang Chúng)
-    let primaryRole = 'Bang Chúng';
-    if (memberRoleIds.includes(ROLE_DUONG_GIA)) primaryRole = 'Đương Gia';
-    else if (memberRoleIds.includes(ROLE_DUONG_CHU)) primaryRole = 'Đường Chủ';
-
-    // Friendly Role Names list for UI
-    let readableRoles = [];
-    if (memberRoleIds.includes(ROLE_DUONG_GIA)) readableRoles.push('Đương Gia');
-    if (memberRoleIds.includes(ROLE_DUONG_CHU)) readableRoles.push('Đường Chủ');
-    if (memberRoleIds.includes(ROLE_BANG_CHUNG)) readableRoles.push('Bang Chúng');
-    if (readableRoles.length === 0) readableRoles.push('Bang Chúng');
+    // Tên chức vị để hiển thị (chức cao nhất đứng đầu)
+    const readableRoles = roleNamesFromIds(memberRoleIds);
+    const primaryRole = readableRoles[0] || 'Bang Chúng';
 
     // 5. Upsert User in MongoDB
     const dbUser = await User.findOneAndUpdate(
@@ -178,7 +160,10 @@ router.post('/discord', async (req, res) => {
         avatar: avatarUrl,
         className: finalClass,
         primaryRole: primaryRole,
-        roles: readableRoles,
+        // `roles` là ID role (bot và các thống kê lọc theo ID); tên hiển thị nằm ở `roleNames`
+        roles: memberRoleIds,
+        roleNames: readableRoles,
+        roleName: readableRoles.join(', '),
         canEdit: canEditPermission,
         inGuild: true,
         lastLogin: new Date()
@@ -223,10 +208,18 @@ router.post('/discord', async (req, res) => {
  */
 router.get('/me', authMiddleware, async (req, res) => {
   try {
-    const user = await User.findOne({ discordId: req.user.discordId }).select('-__v');
+    const user = await User.findOne({ discordId: req.user.discordId }).select('-__v').lean();
+    if (!user) return res.json({ success: true, user: { ...req.user, canEdit: false } });
+
+    const names = roleNamesFromIds(user.roles);
     return res.json({
       success: true,
-      user: user || req.user
+      user: {
+        ...user,
+        roles: names, // web chỉ cần tên chức vị
+        primaryRole: names[0] || 'Bang Chúng',
+        canEdit: user.inGuild !== false && canEditFromRoles(user.roles)
+      }
     });
   } catch (err) {
     return res.json({

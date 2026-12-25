@@ -2,7 +2,6 @@ const express = require('express');
 const authMiddleware = require('../middleware/auth');
 const requireLeader = require('../middleware/requireLeader');
 const router = express.Router();
-const axios = require('axios');
 const Lineup = require('../models/Lineup');
 const realtime = require('../services/lineupRealtime');
 
@@ -60,16 +59,7 @@ router.post('/:eventId/notify', authMiddleware, requireLeader, async (req, res) 
     lineup.notifyRequestedAt = now;
     await lineup.save();
 
-    // Nếu có cấu hình BOT_API_URL thì gọi webhook trực tiếp sang Discord Bot
-    if (process.env.BOT_API_URL) {
-      axios.post(`${process.env.BOT_API_URL}/api/notify-lineup`, {
-        eventId,
-        lineup,
-      }).catch((err) => {
-        console.warn(`[Backend Lineup] Thông báo webhook bot không thành công: ${err.message}`);
-      });
-    }
-
+    // Bot tự nhận yêu cầu qua MongoDB (theo dõi notifyRequestedAt)
     res.json({
       success: true,
       message: 'Đã gửi yêu cầu truyền tin đội hình đến các thành viên qua Discord DM.',

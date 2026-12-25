@@ -2,21 +2,15 @@ const express = require('express');
 const router = express.Router();
 const MatchAnalysis = require('../models/MatchAnalysis');
 const authMiddleware = require('../middleware/auth');
+const requireLeader = require('../middleware/requireLeader');
 const { uploadToCloudinary } = require('../config/cloudinary');
 
 /**
  * POST /api/match-analysis/upload-image
  * Upload image file / base64 to Cloudinary and return CDN URL
  */
-router.post('/upload-image', authMiddleware, async (req, res) => {
+router.post('/upload-image', authMiddleware, requireLeader, async (req, res) => {
   try {
-    if (!req.user || !req.user.canEdit) {
-      return res.status(403).json({
-        success: false,
-        message: 'Chỉ thành viên có vai trò Đương Gia hoặc Đường Chủ mới có quyền upload ảnh trận đấu.'
-      });
-    }
-
     const { image } = req.body;
     if (!image) {
       return res.status(400).json({ success: false, message: 'Dữ liệu ảnh không hợp lệ.' });
@@ -37,7 +31,7 @@ router.post('/upload-image', authMiddleware, async (req, res) => {
  * GET /api/match-analysis
  * Fetch all match analysis records sorted by date descending
  */
-router.get('/', async (req, res) => {
+router.get('/', authMiddleware, async (req, res) => {
   try {
     const list = await MatchAnalysis.find().sort({ eventDate: -1, createdAt: -1 }).lean();
     return res.json({
@@ -55,15 +49,8 @@ router.get('/', async (req, res) => {
  * POST /api/match-analysis
  * Create new match analysis record
  */
-router.post('/', authMiddleware, async (req, res) => {
+router.post('/', authMiddleware, requireLeader, async (req, res) => {
   try {
-    if (!req.user || !req.user.canEdit) {
-      return res.status(403).json({
-        success: false,
-        message: 'Chỉ thành viên có vai trò Đương Gia hoặc Đường Chủ mới có quyền đăng dữ liệu trận đấu.'
-      });
-    }
-
     const { matchTitle, eventDate, result, mistakes, improvements, images } = req.body;
 
     if (!matchTitle || !mistakes) {
@@ -111,15 +98,8 @@ router.post('/', authMiddleware, async (req, res) => {
  * PUT /api/match-analysis/:id
  * Update match analysis record
  */
-router.put('/:id', authMiddleware, async (req, res) => {
+router.put('/:id', authMiddleware, requireLeader, async (req, res) => {
   try {
-    if (!req.user || !req.user.canEdit) {
-      return res.status(403).json({
-        success: false,
-        message: 'Chỉ thành viên có vai trò Đương Gia hoặc Đường Chủ mới có quyền chỉnh sửa dữ liệu trận đấu.'
-      });
-    }
-
     const record = await MatchAnalysis.findById(req.params.id);
     if (!record) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy dữ liệu trận đấu.' });
@@ -156,15 +136,8 @@ router.put('/:id', authMiddleware, async (req, res) => {
  * DELETE /api/match-analysis/:id
  * Delete match analysis record
  */
-router.delete('/:id', authMiddleware, async (req, res) => {
+router.delete('/:id', authMiddleware, requireLeader, async (req, res) => {
   try {
-    if (!req.user || !req.user.canEdit) {
-      return res.status(403).json({
-        success: false,
-        message: 'Chỉ thành viên có vai trò Đương Gia hoặc Đường Chủ mới có quyền xóa dữ liệu trận đấu.'
-      });
-    }
-
     const record = await MatchAnalysis.findById(req.params.id);
     if (!record) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy dữ liệu trận đấu.' });

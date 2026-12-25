@@ -1,13 +1,14 @@
 /**
  * Đồng bộ real-time sơ đồ đội hình (Socket.IO).
  * - Mỗi chiến kỳ (eventId) là một room.
- * - Ai đăng nhập cũng xem được; chỉ user có canEdit mới gửi được thao tác (ops).
+ * - Ai đăng nhập cũng xem được; chỉ ban quản trị (theo role hiện tại trong DB) mới gửi được thao tác (ops).
  * - Trạng thái giữ trong RAM, ghi xuống Mongo có debounce.
  * - Presence (con trỏ chuột, ô đang sửa) chỉ chuyển tiếp, không lưu.
  */
 const { Server } = require('socket.io');
 const jwt = require('jsonwebtoken');
 const Lineup = require('../models/Lineup');
+const { getCanEditCached } = require('./permissions');
 
 const PERSIST_DELAY_MS = 800;
 const MAX_OPS_PER_MSG = 200;
@@ -186,7 +187,7 @@ function init(httpServer, allowedOrigins = []) {
       name: u.nickname || u.username || 'Ẩn danh',
       avatar: u.avatar || '',
       color: colorFor(userKey),
-      canEdit: !!u.canEdit,
+      canEdit: false, // xác định khi vào phòng, theo role hiện tại
       focus: null,
     };
 
@@ -196,7 +197,8 @@ function init(httpServer, allowedOrigins = []) {
         const eventId = payload && typeof payload.eventId === 'string' ? payload.eventId : '';
         if (!eventId || eventId.length > 100) return reply({ ok: false });
         leaveCurrent(socket);
-        const room = await getRoom(eventId);
+        const [room, canEdit] = await Promise.all([getRoom(eventId), getCanEditCached(u.discordId)]);
+        socket.data.peer.canEdit = canEdit;
         socket.data.eventId = eventId;
         socket.data.peer.focus = null;
         socket.join(`lineup:${eventId}`);
@@ -219,7 +221,23 @@ function init(httpServer, allowedOrigins = []) {
       const reply = typeof ack === 'function' ? ack : () => {};
       const eventId = socket.data.eventId;
       if (!eventId) return reply({ ok: false });
-      if (!socket.data.user.canEdit) return reply({ ok: false, error: 'forbidden' });
+      let canEdit;
+      try {
+        canEdit = await getCanEditCached(u.discordId);
+      } catch (e) {
+        // Lỗi DB thoáng qua: tạm dùng quyền đã xác nhận lúc vào phòng để không mất thao tác
+        console.error('[lineupRealtime] kiểm tra quyền lỗi:', e.message);
+        canEdit = socket.data.peer.canEdit;
+      }
+      if (socket.data.eventId !== eventId) return reply({ ok: false });
+      socket.data.peer.canEdit = canEdit;
+      if (!canEdit) {
+        // Vừa bị hạ chức: trả sơ đồ chuẩn để màn hình không giữ thay đổi không được lưu
+        const cur = rooms.get(eventId);
+        socket.emit('lineup:forbidden');
+        if (cur) socket.emit('lineup:state', { title: cur.doc.title, divisions: cur.doc.divisions, version: cur.version });
+        return reply({ ok: false, error: 'forbidden' });
+      }
       const ops = payload && Array.isArray(payload.ops) ? payload.ops : null;
       if (!ops || ops.length === 0 || ops.length > MAX_OPS_PER_MSG) return reply({ ok: false });
 

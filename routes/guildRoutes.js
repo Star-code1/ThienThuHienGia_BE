@@ -3,9 +3,8 @@ const router = express.Router();
 const axios = require('axios');
 const User = require('../models/User');
 
-const ROLE_DUONG_GIA = '1438965974345842768';
-const ROLE_DUONG_CHU = '1438966724082012290';
-const ROLE_BANG_CHUNG = '1438967271149146302';
+const authMiddleware = require('../middleware/auth');
+const { ROLE_DUONG_GIA, ROLE_DUONG_CHU, ROLE_BANG_CHUNG, roleNamesFromIds } = require('../config/roles');
 
 const { getClassFromRoles } = require('../config/classes');
 
@@ -90,11 +89,7 @@ async function getMembersByRoleId(targetRoleId = '1438967271149146302', forceRef
     .map((m) => {
       const nick = m.nick || m.user.global_name || m.user.username;
       const userRoleIds = m.roles || [];
-      const userRoles = [];
-
-      if (userRoleIds.includes(ROLE_DUONG_GIA)) userRoles.push('Đương Gia');
-      if (userRoleIds.includes(ROLE_DUONG_CHU)) userRoles.push('Đường Chủ');
-      if (userRoleIds.includes(ROLE_BANG_CHUNG)) userRoles.push('Bang Chúng');
+      const userRoles = roleNamesFromIds(userRoleIds);
 
       const detectedClass = getClassFromRoles(userRoleIds, nick);
 
@@ -162,11 +157,7 @@ async function getGuildMembersList(forceRefresh = false) {
     .map((m) => {
       const nick = m.nick || m.user.global_name || m.user.username;
       const userRoleIds = m.roles || [];
-      const userRoles = [];
-
-      if (userRoleIds.includes(ROLE_DUONG_GIA)) userRoles.push('Đương Gia');
-      if (userRoleIds.includes(ROLE_DUONG_CHU)) userRoles.push('Đường Chủ');
-      if (userRoleIds.includes(ROLE_BANG_CHUNG)) userRoles.push('Bang Chúng');
+      const userRoles = roleNamesFromIds(userRoleIds);
 
       const detectedClass = getClassFromRoles(userRoleIds, nick);
 
@@ -191,9 +182,17 @@ async function getGuildMembersList(forceRefresh = false) {
 }
 
 /**
- * GET /api/guild/members
+ * GET /api/guild/stats - Số đệ tử cho trang chủ (công khai, không kèm thông tin cá nhân)
  */
-router.get('/members', async (req, res) => {
+router.get('/stats', async (req, res) => {
+  const members = await getGuildMembersList();
+  return res.json({ success: true, totalBangChungMembers: members.length });
+});
+
+/**
+ * GET /api/guild/members - Danh sách đệ tử (cần đăng nhập)
+ */
+router.get('/members', authMiddleware, async (req, res) => {
   const forceRefresh = req.query.refresh === 'true';
   const members = await getGuildMembersList(forceRefresh);
   return res.json({
