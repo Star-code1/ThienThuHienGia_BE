@@ -51,6 +51,7 @@ app.use('/api/attendance', require('./routes/attendanceRoutes'));
 app.use('/api/lineup', require('./routes/lineupRoutes'));
 app.use('/api/dream-teams', require('./routes/dreamTeamRoutes'));
 app.use('/api/skills', require('./routes/skillRoutes'));
+app.use('/api/skill-groups', require('./routes/skillGroupRoutes'));
 app.use('/api/match-analysis', require('./routes/matchAnalysisRoutes'));
 
 // Root Healthcheck
