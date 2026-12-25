@@ -15,6 +15,8 @@ const { createAbsenceStats, parseMonthKey } = require('../services/absenceStats'
 // • Chỉ đánh giá các thành viên sở hữu Role ID: 1438967271149146302
 const TARGET_CHANNEL_ID = '1515709357856264212';
 const TARGET_ROLE_ID = '1438967271149146302';
+const MAX_BULK_CHANGES = 500;
+const markerName = (user) => user.nickname || user.globalName || user.username || 'Quản Trị Viên';
 
 // GET /api/attendance/rankings/absent - Bảng xếp hạng điểm danh & điểm công tội
 router.get('/rankings/absent', authMiddleware, async (req, res) => {
@@ -256,7 +258,7 @@ router.put('/absence-stats/month/:month/note/:userId', authMiddleware, requireLe
 // PUT /api/attendance/:eventId/toggle-no-show - Đánh dấu/Hủy đánh dấu Vote mà không đánh (-3 điểm)
 router.put('/:eventId/toggle-no-show', authMiddleware, requireLeader, async (req, res) => {
   const { eventId } = req.params;
-  const { userId, noShow, updatedBy } = req.body;
+  const { userId, noShow } = req.body;
 
   if (!userId) {
     return res.status(400).json({ success: false, message: 'Thiếu userId' });
@@ -267,10 +269,10 @@ router.put('/:eventId/toggle-no-show', authMiddleware, requireLeader, async (req
       { eventId, userId },
       {
         noShow: Boolean(noShow),
-        noShowMarkedBy: updatedBy || 'Quản Trị Viên',
+        noShowMarkedBy: markerName(req.user),
         noShowMarkedAt: new Date()
       },
-      { new: true, upsert: false }
+      { returnDocument: 'after', upsert: false }
     );
 
     if (!attendance) {
@@ -284,6 +286,39 @@ router.put('/:eventId/toggle-no-show', authMiddleware, requireLeader, async (req
     });
   } catch (error) {
     console.error('Lỗi toggle no-show:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// PUT /api/attendance/:eventId/no-show/bulk - Lưu điểm danh thực tế cả trận một lần
+router.put('/:eventId/no-show/bulk', authMiddleware, requireLeader, async (req, res) => {
+  const { eventId } = req.params;
+  const changes = req.body?.changes;
+  const valid = Array.isArray(changes) && changes.length <= MAX_BULK_CHANGES
+    && changes.every((c) => c && typeof c.userId === 'string' && c.userId && typeof c.noShow === 'boolean');
+  if (!valid) return res.status(400).json({ success: false, message: 'Danh sách thay đổi không hợp lệ.' });
+
+  try {
+    const by = markerName(req.user);
+    const now = new Date();
+    // Ghi mốc trước để biết sự kiện có tồn tại
+    const event = await Event.findOneAndUpdate({ messageId: eventId }, { checkedAt: now, checkedBy: by }, { returnDocument: 'after' }).lean();
+    if (!event) return res.status(404).json({ success: false, message: 'Không tìm thấy sự kiện này.' });
+
+    let updated = 0;
+    if (changes.length) {
+      const result = await Attendance.bulkWrite(changes.map((c) => ({
+        updateOne: {
+          // Chỉ người đã vote đánh/dự bị/trễ mới có thể bị tính bỏ trận
+          filter: { eventId, userId: c.userId, ...(c.noShow ? { status: { $in: ['present', 'bench', 'late'] } } : {}) },
+          update: { $set: { noShow: c.noShow, noShowMarkedBy: by, noShowMarkedAt: now } },
+        },
+      })), { ordered: false });
+      updated = result.matchedCount;
+    }
+    res.json({ success: true, message: 'Đã lưu điểm danh thực tế.', updated, checkedAt: now, checkedBy: by });
+  } catch (error) {
+    console.error('Lỗi lưu điểm danh thực tế:', error);
     res.status(500).json({ success: false, message: error.message });
   }
 });

@@ -18,12 +18,17 @@ const matchAnalysisSchema = new mongoose.Schema(
     },
     result: {
       type: String,
-      enum: ['win', 'loss', 'draw', 'thang', 'thua', 'hoa'],
+      enum: ['win', 'loss', 'draw', 'thang', 'thua', 'hoa', 'chua-ro'],
       default: 'thua'
     },
+    // 'web': quản trị tự ghi; 'chienbao': bot lưu từ lệnh /chienbao (sai sót bổ sung sau)
+    source: { type: String, enum: ['web', 'chienbao'], default: 'web' },
+    report: { type: String, default: '' },
+    reportUrl: { type: String, default: '' },
     mistakes: {
       type: String,
-      required: true
+      default: '',
+      required: function () { return this.source !== 'chienbao'; }
     },
     improvements: {
       type: String,

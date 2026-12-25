@@ -115,7 +115,7 @@ router.put('/:id', authMiddleware, requireLeader, async (req, res) => {
       if (normResult === 'loss') normResult = 'thua';
       record.result = normResult;
     }
-    if (mistakes) record.mistakes = mistakes;
+    if (mistakes || (mistakes === '' && record.source === 'chienbao')) record.mistakes = mistakes;
     if (improvements !== undefined) record.improvements = improvements;
     if (Array.isArray(images)) record.images = images;
 

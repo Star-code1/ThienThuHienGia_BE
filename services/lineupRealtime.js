@@ -9,9 +9,12 @@ const { Server } = require('socket.io');
 const jwt = require('jsonwebtoken');
 const Lineup = require('../models/Lineup');
 const { getCanEditCached } = require('./permissions');
+const history = require('./lineupHistory');
 
 const PERSIST_DELAY_MS = 800;
 const MAX_OPS_PER_MSG = 200;
+const SNAPSHOT_EVERY_MS = 10 * 60 * 1000;
+const BIG_REMOVAL = 3; // mất từ 3 người trong một lần thao tác thì luôn chụp lại trước đó
 const COLORS = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#14b8a6', '#06b6d4', '#3b82f6', '#8b5cf6', '#d946ef', '#ec4899'];
 
 const rooms = new Map(); // eventId -> { doc, version, timer, saving, updatedBy }
@@ -87,6 +90,23 @@ function applyOp(doc, op) {
     default:
       return false;
   }
+}
+
+/**
+ * Áp dụng một loạt op. Trả về `before` (bản sao trước thay đổi) khi cần chụp lịch sử:
+ * đã lâu chưa chụp, hoặc loạt op này xoá nhiều người / team / đoàn.
+ */
+function applyOps(doc, ops, { snapshotDue = false } = {}) {
+  const risky = ops.length >= BIG_REMOVAL || ops.some((op) => op && (op.t === 'divisions' || op.t === 'teams'));
+  const copy = snapshotDue || risky ? clone(doc) : null;
+  const applied = ops.filter((op) => op && applyOp(doc, op));
+  let before = null;
+  if (copy && applied.length) {
+    const a = history.summarize(copy.divisions);
+    const b = history.summarize(doc.divisions);
+    if (snapshotDue || a.people - b.people >= BIG_REMOVAL || b.teams < a.teams || b.divisions < a.divisions) before = copy;
+  }
+  return { applied, failed: applied.length < ops.length, before };
 }
 
 // ---- Phòng / lưu trữ ----
@@ -244,11 +264,13 @@ function init(httpServer, allowedOrigins = []) {
       const room = rooms.get(eventId);
       if (!room) return reply({ ok: false });
 
-      const applied = [];
-      let failed = false;
-      for (const op of ops) {
-        if (op && applyOp(room.doc, op)) applied.push(op);
-        else failed = true;
+      const result = applyOps(room.doc, ops, { snapshotDue: Date.now() - (room.snapshotAt || 0) > SNAPSHOT_EVERY_MS });
+      const { applied, before } = result;
+      let { failed } = result;
+      if (before) {
+        room.snapshotAt = Date.now();
+        history.snapshot(eventId, before, { by: room.updatedBy, reason: 'auto' })
+          .catch((e) => console.error('[lineupRealtime] lưu lịch sử lỗi:', e.message));
       }
       if (applied.length) {
         if (ensureIds(room.doc.divisions)) failed = true; // client gửi thiếu id -> ép đồng bộ lại
@@ -295,6 +317,7 @@ async function replaceState(eventId, lineup) {
     divisions: clone(lineup.divisions || []),
   };
   ensureIds(room.doc.divisions);
+  if (lineup.updatedBy) room.updatedBy = lineup.updatedBy;
   room.version += 1;
   if (room.timer) { clearTimeout(room.timer); room.timer = null; }
   io.to(`lineup:${eventId}`).emit('lineup:state', { title: room.doc.title, divisions: room.doc.divisions, version: room.version });
@@ -305,4 +328,9 @@ async function flush(eventId) {
   if (rooms.has(eventId)) await persist(eventId);
 }
 
-module.exports = { init, replaceState, flush, applyOp };
+/** Ghi mọi phòng đang mở (gọi khi máy chủ sắp tắt). */
+async function flushAll() {
+  await Promise.allSettled([...rooms.keys()].map((eventId) => persist(eventId)));
+}
+
+module.exports = { init, replaceState, flush, flushAll, applyOp, applyOps };

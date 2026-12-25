@@ -62,8 +62,23 @@ app.get('/', (req, res) => {
 const PORT = process.env.PORT || 3000;
 
 const httpServer = require('http').createServer(app);
-require('./services/lineupRealtime').init(httpServer, allowedOrigins);
+const lineupRealtime = require('./services/lineupRealtime');
+lineupRealtime.init(httpServer, allowedOrigins);
 
 httpServer.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
 });
+
+// Host tắt máy chủ để deploy: ghi nốt đội hình đang sửa rồi mới thoát
+let stopping = false;
+async function shutdown(signal) {
+  if (stopping) return;
+  stopping = true;
+  console.log(`Nhận ${signal}, đang lưu đội hình trước khi tắt...`);
+  const giveUp = setTimeout(() => process.exit(1), 8000);
+  giveUp.unref();
+  await lineupRealtime.flushAll();
+  process.exit(0);
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
